@@ -1,40 +1,37 @@
-# Hako v2.0.0
+# Hako v2.0.1
 
-**Hako** (bahasa Jepang: kotak) adalah nama baru aplikasi ini —
-dulu bernama **NataScrape**. Repo lama
-[Nataslamet/NataScrape](https://github.com/Nataslamet/NataScrape)
-tetap ada sebagai arsip rilis lama; pengembangan lanjut di repo
-baru ini. Package dan keystore tidak berubah, jadi Hako menimpa
-instalasi NataScrape dan riwayat/pengaturan lama tetap terbaca.
+Perbaikan preview video di kartu hasil: sebelumnya preview di
+kartu (tanpa layar penuh) bisa tampil kotak hitam polos selama
+memuat, seperti yang ditemukan di Galaxy A56 pada v2.0.0.
+Package dan keystore tidak berubah, jadi v2.0.1 menimpa
+instalasi lama dan riwayat/pengaturan tetap terbaca.
 
 ## Yang berubah
 
-- Nama aplikasi, header, footer kredit, widget, dan notifikasi
-  menjadi **Hako**; kredit: Dibuat oleh Nata (Nataslamet)
-  bersama Pixel.
-- Logo baru: garis horizontal bertumpuk membentuk kotak,
-  charcoal di atas cream, elegan minimal.
-- Palet UI charcoal/cream/teal gelap, tanpa ungu (ikon brand
-  platform tetap warna aslinya).
-- Akhiran nama file hasil unduhan `_Hako`; folder simpan default
-  `Hako` (folder default lama `NataScrape` dimigrasi; folder
-  kustom dipertahankan; file lama tidak dipindah/dihapus).
-- Update checker menunjuk repo `Nataslamet/Hako`.
-- Semua fungsi dipertahankan: 21 platform, kelompok pilihan
-  Instagram, label watermark TikTok, preview mengikuti pilihan,
-  tema terang/gelap, riwayat, widget, jadwal unduh.
+- Preview kartu memakai TextureView + MediaPlayer dengan
+  poster thumbnail dan indikator "Memuat preview…" sampai
+  frame pertama benar-benar tampil.
+- Ketuk area preview untuk jeda/putar; buffering menampilkan
+  spinner; selesai/error/timeout kembali ke poster dengan
+  pesan jelas, tidak hitam menggantung.
+- Preview berhenti bersih saat ganti opsi, analisis/unduhan
+  mulai, pindah tab, atau buka layar penuh (tidak ada audio
+  bocor). Jalur layar penuh dan foto tidak berubah.
+- Package tetap `com.nata.scraper` atas keputusan pemilik
+  aplikasi (ganti package berarti aplikasi baru dan riwayat
+  kosong).
 
 ## Catatan jujur
 
-- Platform/rantai cadangan tidak berubah; data yang terkirim
-  saat cadangan pihak ketiga dipakai tetap **link + alamat IP
-  HP** ke server layanan yang kepakai. Tanpa izin
-  `REQUEST_INSTALL_PACKAGES`; update lewat folder Download.
-- Kontributor dan kredit scrapr (MIT) dipertahankan di README.
+- Build lokal untuk tes Galaxy A56 dulu; belum tentu terbit
+  sebagai Release sampai tes perangkat lulus.
+- Tanpa izin `REQUEST_INSTALL_PACKAGES`; update lewat folder
+  Download. Kontributor dan kredit scrapr (MIT) dipertahankan
+  di README.
 
 ## File
 
-- `Hako-v2.0.0.apk` — universal (semua arsitektur CPU), Android 8
-  ke atas, 194.144 byte (±190 KB), SHA-256
-  `1424620ab7c986846cc58228ae40d9d17427c298bd9251d3f6d9dddb1d7816f0`,
+- `Hako-v2.0.1.apk` — universal (semua arsitektur CPU), Android
+  8 ke atas, 198.240 byte (±194 KB), SHA-256
+  `254477c41d711c5c25b9f0e5f9df2f0c750bf4650511e8327f353f970150e77e`,
   keystore sama, menimpa instalasi lama tanpa uninstall.

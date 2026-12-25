@@ -29,9 +29,9 @@ diimplementasikan ulang secara orisinal di Java, bukan menyalin kode
 Node-nya. Untuk video YouTube, pakai NataDL (berbasis yt-dlp);
 Hako hanya menyediakan YouTube **audio saja** via pihak ketiga.
 
-- Package: `com.nata.scraper`, versi 2.0.0 (versionCode 35)
+- Package: `com.nata.scraper`, versi 2.0.1 (versionCode 36)
 - minSdk 26 (Android 8), targetSdk 34, APK universal (murni Java,
-  tanpa native library, ukuran 194.144 byte / ±190 KB)
+  tanpa native library, ukuran 198.240 byte / ±194 KB)
 - **Download:** [GitHub Releases](https://github.com/Nataslamet/Hako/releases)
   — SHA-256 + fingerprint sertifikat ada di catatan tiap rilis dan
   [SECURITY.md](SECURITY.md); privasi di [PRIVACY.md](PRIVACY.md)
@@ -316,10 +316,18 @@ Krakenfiles Turnstile). Bilibili.tv juga belum didukung.
     tetap warna aslinya), akhiran file `_Hako`, folder default
     `Hako`, update checker ke repo baru ini. Package/keystore
     sama, riwayat lama tetap terbaca.
+36. **Preview kartu tidak hitam lagi (v2.0.1)** — preview video
+    di kartu hasil memakai TextureView + MediaPlayer dengan
+    poster thumbnail dan indikator memuat sampai frame pertama
+    benar-benar tampil (sebelumnya VideoView tampil kotak hitam
+    polos selama memuat). Ketuk area preview untuk jeda/putar;
+    error/timeout kembali ke poster dengan pesan. Package tetap
+    `com.nata.scraper` atas keputusan pemilik (ganti package =
+    aplikasi baru + riwayat kosong).
 
 ## Cara pakai
 
-1. Install `Hako-v2.0.0.apk` dari [Releases](https://github.com/Nataslamet/Hako/releases) (izinkan "install aplikasi tidak
+1. Install `Hako-v2.0.1.apk` dari [Releases](https://github.com/Nataslamet/Hako/releases) (izinkan "install aplikasi tidak
    dikenal" untuk aplikasi Files/browser yang dipakai membuka APK).
 2. Copy link video/foto/lagu, buka Hako lalu ketuk Analisis
    pada banner clipboard, atau Share → Hako, atau widget
@@ -355,9 +363,11 @@ menimpa versi lama tanpa uninstall.
   SoundCloud tetap gagal tanpa akun (privat, story, batas umur,
   region lock, Go+).
 - **Status tes HP fisik**: v1.9.1 sudah dites Nata di Galaxy A56
-  (25 Desember 2026) dan dirilis di repo lama. Hako v2.0.0 baru
-  lulus build + tes JVM dari komputer riset; checklist A56 ada di
-  CHANGELOG-v2.0.0.md. Hasil gabungan segmen HLS (terutama video
+  (25 Desember 2026) dan dirilis di repo lama. Di v2.0.0 Nata
+  menemukan preview video di kartu tampil hitam polos (25
+  Desember 2026); v2.0.1 memperbaikinya dan baru lulus build +
+  tes JVM dari komputer riset, checklist A56 ada di
+  CHANGELOG-v2.0.1.md. Hasil gabungan segmen HLS (terutama video
   Reddit `.ts`) tetap layak dites pemutarannya di galeri tiap ada
   perubahan jalur HLS.
 - TikTok post foto/foto live: video gerak asli foto live tidak
