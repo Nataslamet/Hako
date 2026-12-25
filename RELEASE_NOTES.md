@@ -23,8 +23,8 @@ instalasi lama dan riwayat/pengaturan tetap terbaca.
 
 ## Catatan jujur
 
-- Build lokal untuk tes Galaxy A56 dulu; belum tentu terbit
-  sebagai Release sampai tes perangkat lulus.
+- Preview kartu dites pemilik di Galaxy A56 pada 2026-12-25:
+  video tampil, tidak hitam lagi.
 - Tanpa izin `REQUEST_INSTALL_PACKAGES`; update lewat folder
   Download. Kontributor dan kredit scrapr (MIT) dipertahankan
   di README.
