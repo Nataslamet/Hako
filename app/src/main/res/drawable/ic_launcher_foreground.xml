@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ikon orisinal Hako v2.0.0: garis horizontal bertumpuk membentuk
+     kotak (pilihan Nata nomor 7), charcoal di atas cream, tanpa ungu. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#26302F" android:pathData="M30,33 L47,23 L52,26 L38,35 L33,39 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M78,33 L61,23 L56,26 L70,35 L75,39 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M30,39 L51,46 L51,51 L30,44 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M78,39 L57,46 L57,51 L78,44 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M30,50 L51,57 L51,62 L30,55 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M78,50 L57,57 L57,62 L78,55 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M30,61 L51,68 L51,73 L30,66 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M78,61 L57,68 L57,73 L78,66 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M30,72 L51,79 L51,84 L30,77 Z"/>
+    <path android:fillColor="#26302F" android:pathData="M78,72 L57,79 L57,84 L78,77 Z"/>
+</vector>

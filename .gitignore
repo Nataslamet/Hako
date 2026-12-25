@@ -1,0 +1,18 @@
+# Build outputs
+build/
+app/build/
+.gradle/
+local.properties
+
+# APK & signing (jangan pernah masuk repo)
+*.apk
+*.keystore
+.keystore-password
+
+# Riset lokal (berisi URL media bertanda tangan)
+research/results.json
+__pycache__/
+*.pyc
+
+# Lain-lain
+.DS_Store
