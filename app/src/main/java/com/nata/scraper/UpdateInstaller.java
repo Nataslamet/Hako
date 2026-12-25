@@ -19,8 +19,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -62,6 +64,9 @@ public final class UpdateInstaller {
     private static final long MAX_APK_BYTES = 30L * 1024 * 1024;
     private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
     private static volatile boolean cancelRequested = false;
+    /** Call unduhan update aktif, didaftarkan sebelum execute
+     *  supaya Batal bekerja saat connect/redirect. */
+    private static volatile okhttp3.Call activeCall = null;
 
     private UpdateInstaller() {
     }
@@ -72,6 +77,8 @@ public final class UpdateInstaller {
 
     public static void cancel() {
         cancelRequested = true;
+        okhttp3.Call call = activeCall;
+        if (call != null) call.cancel();
     }
 
     /** Buka daftar Unduhan bawaan HP (sumber install-nya aplikasi File). */
@@ -248,21 +255,28 @@ public final class UpdateInstaller {
 
     private static long downloadTo(String url, File part,
                                    Callback callback) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(url).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "Hako-Android");
-        conn.setRequestProperty("Accept",
-                "application/vnd.android.package-archive, "
-                        + "application/octet-stream, */*");
-        try {
-            int status = conn.getResponseCode();
+        OkHttpClient client = Http.sharedClient().newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build();
+        Request request = new Request.Builder()
+                .url(url)
+                .header("User-Agent", "Hako-Android")
+                .header("Accept",
+                        "application/vnd.android.package-archive, "
+                                + "application/octet-stream, */*")
+                .build();
+        okhttp3.Call call = client.newCall(request);
+        activeCall = call;
+        if (cancelRequested) call.cancel();
+        try (okhttp3.Response conn = call.execute()) {
+            int status = conn.code();
             if (status < 200 || status >= 300) {
                 throw new IllegalStateException("GitHub HTTP " + status);
             }
-            String type = conn.getContentType();
+            String type = conn.header("Content-Type");
             if (type != null) {
                 String lower = type.toLowerCase();
                 if (lower.contains("text/html")) {
@@ -270,14 +284,19 @@ public final class UpdateInstaller {
                             "GitHub mengembalikan halaman web, bukan APK");
                 }
             }
-            long total = conn.getContentLengthLong();
+            long total = conn.body() == null ? -1
+                    : conn.body().contentLength();
             if (total > MAX_APK_BYTES) {
                 throw new IllegalStateException(
                         "file update terlalu besar (" + total + " byte)");
             }
+            if (conn.body() == null) {
+                throw new IllegalStateException(
+                        "GitHub tidak mengirim isi file update");
+            }
             long downloaded = 0;
             long lastPost = 0;
-            InputStream in = conn.getInputStream();
+            InputStream in = conn.body().byteStream();
             FileOutputStream out = new FileOutputStream(part);
             try {
                 byte[] buffer = new byte[32 * 1024];
@@ -303,7 +322,7 @@ public final class UpdateInstaller {
             postProgress(callback, downloaded, total);
             return downloaded;
         } finally {
-            conn.disconnect();
+            activeCall = null;
         }
     }
 

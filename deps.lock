@@ -1,0 +1,31 @@
+# Dependensi eksternal Hako v2.1.0 — artefak resmi, checksum terkunci.
+# Format: <file> <url-resmi> <sha256>
+# build.sh mengunduh ke libs/ bila belum ada (curl) dan SELALU
+# memverifikasi SHA-256 sebelum build. Binary tidak masuk repo
+# (snapshot GitHub hanya UTF-8); lisensi semua Apache 2.0.
+# OkHttp 5.4.0: versi stabil terakhir yang minCompileSdk-nya 36
+# (5.5.x butuh compileSdk 37 yang belum tersedia di mesin ini).
+# Media3 1.11.2: stabil terbaru, minSdk 23, minCompileSdk 36.
+okhttp-android-5.4.0.aar https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp-android/5.4.0/okhttp-android-5.4.0.aar 0e9cbf6c7c373a5f0b0cde7f773185eb69b485faa19f76bcfab3310badbda901
+okio-jvm-3.17.0.jar https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.17.0/okio-jvm-3.17.0.jar 3b13dcc3e1573047c2d507fc4f7fcb0bb0cbcd9d395da21d20e09406e2cd6a73
+kotlin-stdlib-2.2.21.jar https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar 6558a3d233da56a20934b32159f9db5f86ed5816ef098f78a2c223dc6abb79dd
+annotations-13.0.jar https://repo1.maven.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.jar ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478
+guava-33.3.1-android.jar https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-android/guava-33.3.1-android.jar 2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0
+failureaccess-1.0.2.jar https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar 8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064
+jsr305-3.0.2.jar https://repo1.maven.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7
+checker-qual-3.43.0.jar https://repo1.maven.org/maven2/org/checkerframework/checker-qual/3.43.0/checker-qual-3.43.0.jar 3fbc2e98f05854c3df16df9abaa955b91b15b3ecac33623208ed6424640ef0f6
+error_prone_annotations-2.28.0.jar https://repo1.maven.org/maven2/com/google/errorprone/error_prone_annotations/2.28.0/error_prone_annotations-2.28.0.jar f3fc8a3a0a4020706a373b00e7f57c2512dd26d1f83d28c7d38768f8682b231e
+j2objc-annotations-3.0.0.jar https://repo1.maven.org/maven2/com/google/j2objc/j2objc-annotations/3.0.0/j2objc-annotations-3.0.0.jar 88241573467ddca44ffd4d74aa04c2bbfd11bf7c17e0c342c94c9de7a70a7c64
+annotation-jvm-1.6.0.jar https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.6.0/annotation-jvm-1.6.0.jar 60b10b5ef5769b79570172e015b8159405c92f034ba88b9391a977589c9deb4e
+annotation-experimental-1.3.1.aar https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-experimental/1.3.1/annotation-experimental-1.3.1.aar e4d49dc3880b7b7437ea54ce71461e02897faa4e1ecc53e63ecadb1a14c20c9c
+concurrent-futures-1.2.0.jar https://dl.google.com/dl/android/maven2/androidx/concurrent/concurrent-futures/1.2.0/concurrent-futures-1.2.0.jar 4810315a798690b5d3bb40c92bcd41c045fd2c36bbfc50b27cbac3d6a0eda190
+exifinterface-1.3.6.aar https://dl.google.com/dl/android/maven2/androidx/exifinterface/exifinterface/1.3.6/exifinterface-1.3.6.aar 1804105e9e05fdd8f760413bad5de498c381aa329f4f9d94c851bc891ac654c6
+media3-common-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-common/1.11.2/media3-common-1.11.2.aar 0a0a63a7b8a04373dcec765d9172c3b5013f3945ffe5dc98192bbadc4f9f6d8e
+media3-container-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-container/1.11.2/media3-container-1.11.2.aar 930fca2f018f06f1d08c12599f8c97f31eddbd728edee5de06eb53a882f8fc54
+media3-database-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-database/1.11.2/media3-database-1.11.2.aar 520e6f814e42a7d428db187ac073b453c0fcba0f4f5f4edd1cf33fafd2cfb740
+media3-datasource-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource/1.11.2/media3-datasource-1.11.2.aar 490fd23c7562a6a1183d63bf854b291ae3a77dce5a151450aa1937148c80c60b
+media3-datasource-okhttp-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-datasource-okhttp/1.11.2/media3-datasource-okhttp-1.11.2.aar e34237025865cc24168fcc9653d52ce66ad92d2cfdd2068e751a919846b76908
+media3-decoder-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-decoder/1.11.2/media3-decoder-1.11.2.aar c3bcd704959026e0d644b0260f9e682a2e26e7357c2cf82d990bcb323f800d49
+media3-exoplayer-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer/1.11.2/media3-exoplayer-1.11.2.aar 80f9c174ffd0fbdda8aa0078cd48c756a1954ec11b289a1e6fac41f6d02c8f17
+media3-exoplayer-hls-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-exoplayer-hls/1.11.2/media3-exoplayer-hls-1.11.2.aar bd7aeac8dc60b3ee926eddbe05e29f27dc53c81514cae3271b2edab693f34262
+media3-extractor-1.11.2.aar https://dl.google.com/dl/android/maven2/androidx/media3/media3-extractor/1.11.2/media3-extractor-1.11.2.aar 6b2d58d23a0c53425249d8b7c945600019d61a8b404c8fb8cd9ca860c5738508

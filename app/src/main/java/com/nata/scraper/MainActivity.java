@@ -67,9 +67,16 @@ import android.widget.Switch;
 import android.widget.CompoundButton;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.view.Surface;
+import android.view.SurfaceView;
 import android.view.TextureView;
-import android.widget.VideoView;
+
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -130,19 +137,20 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
     private Button shareButton;
     private Button previewButton;
     private Button fullscreenButton;
-    // v2.0.1: preview kartu TextureView + MediaPlayer (bukan lagi
+    // v2.0.1: preview kartu TextureView + poster (bukan lagi
     // VideoView/SurfaceView yang tampil hitam polos di kartu
     // scroll sebelum frame pertama). Poster + spinner tampil
     // sampai frame pertama benar-benar tampil; state murni di
-    // PreviewState (dites JVM).
+    // PreviewState (dites JVM). v2.1.0: mesinnya ExoPlayer/
+    // Media3 (Google, Apache 2.0) + OkHttpDataSource, jadi
+    // HLS (.m3u8/.ts Reddit) ikut bisa dipreview.
     private FrameLayout previewContainer;
     private TextureView previewTexture;
     private ImageView previewPoster;
     private LinearLayout previewOverlay;
     private ProgressBar previewSpinner;
     private TextView previewStatus;
-    private android.media.MediaPlayer cardPlayer;
-    private Surface cardSurface;
+    private ExoPlayer cardPlayer;
     private final PreviewState cardPreviewState = new PreviewState();
     private Models.MediaOption cardPreviewOption;
     private int cardPreviewGeneration = 0;
@@ -150,7 +158,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
     private int cardVideoWidth = 0;
     private int cardVideoHeight = 0;
     private Dialog fullscreenDialog;
-    private VideoView fullscreenView;
+    private ExoPlayer fullscreenPlayer;
     private final Handler previewHandler =
             new Handler(Looper.getMainLooper());
     private Runnable fullscreenTicker;
@@ -867,6 +875,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
             String schemeless = ProfileScraper.schemelessProfileUrl(
                     urlInput.getText().toString());
             if (schemeless != null) {
+                stopPreview();
                 onProfileClicked(schemeless);
                 return;
             }
@@ -881,6 +890,9 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
             }
             return;
         }
+        // Analisis/unduhan baru: preview kartu berhenti supaya
+        // audio tidak bocor dan bandwidth tidak rebutan.
+        stopPreview();
         if (urls.size() > 1) {
             requestDownloadPermissions();
             manager.startQueue(urls);
@@ -1647,18 +1659,38 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         previewHandler.postDelayed(cardPreviewTimeout, 25000);
     }
 
-    /** Lepas MediaPlayer + Surface preview kartu (idempoten). */
+    /** Lepas ExoPlayer preview kartu (idempoten). */
     private void releaseCardPlayer() {
         cancelCardPreviewTimeout();
         if (cardPlayer != null) {
-            try { cardPlayer.stop(); } catch (Exception ignored) { }
             try { cardPlayer.release(); } catch (Exception ignored) { }
             cardPlayer = null;
         }
-        if (cardSurface != null) {
-            try { cardSurface.release(); } catch (Exception ignored) { }
-            cardSurface = null;
+    }
+
+    /**
+     * ExoPlayer dengan DataSource OkHttp bersama: header sesi
+     * analisis (Referer/UA/Cookie) diteruskan sebagai default
+     * request properties, sama seperti previewHeaders lama.
+     * DefaultMediaSourceFactory mengenali HLS lewat modul
+     * media3-exoplayer-hls.
+     */
+    private ExoPlayer buildPreviewPlayer(Models.MediaOption option) {
+        OkHttpDataSource.Factory dataSourceFactory =
+                new OkHttpDataSource.Factory(Http.sharedClient())
+                        .setDefaultRequestProperties(
+                                previewHeaders(option));
+        ExoPlayer player = new ExoPlayer.Builder(this)
+                .setMediaSourceFactory(
+                        new DefaultMediaSourceFactory(dataSourceFactory))
+                .build();
+        MediaItem.Builder item = new MediaItem.Builder()
+                .setUri(option.url);
+        if (PreviewState.isHls(option.hls, option.url)) {
+            item.setMimeType(PreviewState.HLS_MIME);
         }
+        player.setMediaItem(item.build());
+        return player;
     }
 
     /**
@@ -1739,148 +1771,118 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         previewTexture.setTransform(matrix);
     }
 
-    /** Buat MediaPlayer preview kartu (surface sudah tersedia). */
+    /** Buat ExoPlayer preview kartu (texture sudah tersedia). */
     private void createCardPlayer(final Models.MediaOption option,
                                   final int generation) {
         if (generation != cardPreviewGeneration
                 || previewTexture == null
                 || !previewTexture.isAvailable()) return;
         try {
-            final android.media.MediaPlayer player =
-                    new android.media.MediaPlayer();
+            final ExoPlayer player = buildPreviewPlayer(option);
             cardPlayer = player;
-            cardSurface = new Surface(
-                    previewTexture.getSurfaceTexture());
-            player.setSurface(cardSurface);
-            player.setDataSource(this, Uri.parse(option.url),
-                    previewHeaders(option));
-            player.setOnPreparedListener(
-                    new android.media.MediaPlayer.OnPreparedListener() {
-                        @Override
-                        public void onPrepared(
-                                android.media.MediaPlayer mp) {
-                            if (generation != cardPreviewGeneration
-                                    || mp != cardPlayer) return;
-                            // onPrepared BUKAN frame pertama:
-                            // poster tetap tampil (PreviewState).
-                            cardPreviewState.onPrepared();
-                            cardVideoWidth = mp.getVideoWidth();
-                            cardVideoHeight = mp.getVideoHeight();
-                            int width = previewContainer.getWidth();
-                            if (width <= 0 && infoCard != null) {
-                                width = infoCard.getWidth() - dp(32);
-                            }
-                            ViewGroup.LayoutParams params =
-                                    previewContainer.getLayoutParams();
-                            params.height = PreviewState.heightFor(
-                                    width, cardVideoWidth,
-                                    cardVideoHeight, dp(200), dp(520));
-                            previewContainer.setLayoutParams(params);
-                            previewContainer.post(new Runnable() {
-                                @Override public void run() {
-                                    applyCardPreviewTransform();
-                                }
-                            });
-                            // Jeda pra-frame: jangan start()
-                            // melawan UI "Dijeda"; resume yang
-                            // memulai player.
+            player.setVideoTextureView(previewTexture);
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onVideoSizeChanged(VideoSize videoSize) {
+                    if (generation != cardPreviewGeneration
+                            || player != cardPlayer) return;
+                    int width = videoSize.width;
+                    int height = videoSize.height;
+                    if (videoSize.unappliedRotationDegrees == 90
+                            || videoSize.unappliedRotationDegrees == 270) {
+                        int swap = width;
+                        width = height;
+                        height = swap;
+                    }
+                    if (width <= 0 || height <= 0) return;
+                    cardVideoWidth = width;
+                    cardVideoHeight = height;
+                    int containerWidth = previewContainer.getWidth();
+                    if (containerWidth <= 0 && infoCard != null) {
+                        containerWidth = infoCard.getWidth() - dp(32);
+                    }
+                    ViewGroup.LayoutParams params =
+                            previewContainer.getLayoutParams();
+                    params.height = PreviewState.heightFor(
+                            containerWidth, cardVideoWidth,
+                            cardVideoHeight, dp(200), dp(520));
+                    previewContainer.setLayoutParams(params);
+                    previewContainer.post(new Runnable() {
+                        @Override public void run() {
+                            applyCardPreviewTransform();
+                        }
+                    });
+                }
+
+                @Override
+                public void onRenderedFirstFrame() {
+                    if (generation != cardPreviewGeneration
+                            || player != cardPlayer) return;
+                    cardPreviewState.onFirstFrame();
+                    // Timeout dicabut hanya setelah frame
+                    // benar-benar tercatat (termasuk PAUSED).
+                    if (cardPreviewState.frameRendered()) {
+                        cancelCardPreviewTimeout();
+                    }
+                    renderCardPreview(
+                            cardPreviewState.state()
+                                    == PreviewState.State.PAUSED
+                                    ? "❚❚ Dijeda — ketuk untuk putar"
+                                    : "Ketuk untuk jeda");
+                }
+
+                @Override
+                public void onPlaybackStateChanged(int playbackState) {
+                    if (generation != cardPreviewGeneration
+                            || player != cardPlayer) return;
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        cardPreviewState.onBufferingStart();
+                        if (cardPreviewState.state()
+                                == PreviewState.State.BUFFERING) {
+                            renderCardPreview(
+                                    "Memuat… koneksi lambat");
+                        }
+                    } else if (playbackState == Player.STATE_READY) {
+                        // Siap BUKAN frame pertama: poster tetap
+                        // tampil sampai onRenderedFirstFrame.
+                        cardPreviewState.onPrepared();
+                        boolean wasBuffering =
+                                cardPreviewState.state()
+                                        == PreviewState.State.BUFFERING;
+                        cardPreviewState.onBufferingEnd();
+                        if (wasBuffering
+                                || !cardPreviewState.frameRendered()) {
                             boolean paused = cardPreviewState.state()
                                     == PreviewState.State.PAUSED;
                             renderCardPreview(paused
-                                    ? "\u275a\u275a Dijeda \u2014 "
-                                        + "ketuk untuk putar"
-                                    : "Memuat preview\u2026");
-                            if (!paused) mp.start();
+                                    ? "❚❚ Dijeda — ketuk untuk putar"
+                                    : cardPreviewState.frameRendered()
+                                            ? "Ketuk untuk jeda"
+                                            : "Memuat preview…");
                         }
-                    });
-            player.setOnInfoListener(
-                    new android.media.MediaPlayer.OnInfoListener() {
-                        @Override
-                        public boolean onInfo(
-                                android.media.MediaPlayer mp,
-                                int what, int extra) {
-                            if (generation != cardPreviewGeneration
-                                    || mp != cardPlayer) return true;
-                            if (what == android.media.MediaPlayer
-                                    .MEDIA_INFO_VIDEO_RENDERING_START) {
-                                cardPreviewState.onFirstFrame();
-                                // Timeout dicabut hanya setelah
-                                // frame benar-benar tercatat
-                                // (termasuk saat PAUSED).
-                                if (cardPreviewState
-                                        .frameRendered()) {
-                                    cancelCardPreviewTimeout();
-                                }
-                                renderCardPreview(
-                                        cardPreviewState.state()
-                                                == PreviewState.State
-                                                    .PAUSED
-                                                ? "\u275a\u275a Dijeda "
-                                                    + "\u2014 ketuk "
-                                                    + "untuk putar"
-                                                : "Ketuk untuk jeda");
-                            } else if (what == android.media.MediaPlayer
-                                    .MEDIA_INFO_BUFFERING_START) {
-                                cardPreviewState.onBufferingStart();
-                                if (cardPreviewState.state()
-                                        == PreviewState.State
-                                            .BUFFERING) {
-                                    renderCardPreview(
-                                            "Memuat\u2026 "
-                                            + "koneksi lambat");
-                                }
-                            } else if (what == android.media.MediaPlayer
-                                    .MEDIA_INFO_BUFFERING_END) {
-                                boolean wasBuffering =
-                                        cardPreviewState.state()
-                                                == PreviewState.State
-                                                    .BUFFERING;
-                                cardPreviewState.onBufferingEnd();
-                                if (wasBuffering) {
-                                    renderCardPreview(
-                                            cardPreviewState
-                                                    .frameRendered()
-                                                    ? "Ketuk untuk "
-                                                        + "jeda"
-                                                    : "Memuat "
-                                                        + "preview\u2026");
-                                }
-                            }
-                            return true;
-                        }
-                    });
-            player.setOnCompletionListener(
-                    new android.media.MediaPlayer
-                            .OnCompletionListener() {
-                        @Override
-                        public void onCompletion(
-                                android.media.MediaPlayer mp) {
-                            if (generation != cardPreviewGeneration
-                                    || mp != cardPlayer) return;
-                            releaseCardPlayer();
-                            cardPreviewState.onCompletion();
-                            renderCardPreview("Selesai \u2014 ketuk "
-                                    + "untuk putar lagi");
-                        }
-                    });
-            player.setOnErrorListener(
-                    new android.media.MediaPlayer.OnErrorListener() {
-                        @Override
-                        public boolean onError(
-                                android.media.MediaPlayer mp,
-                                int what, int extra) {
-                            // Error basi dari player lama tidak
-                            // boleh mengubah state player baru
-                            // (mis. ENDED jadi ERROR).
-                            if (generation != cardPreviewGeneration
-                                    || mp != cardPlayer) return true;
-                            failCardPreview(generation,
-                                    "Preview gagal diputar "
-                                    + "(server/codec).");
-                            return true;
-                        }
-                    });
-            player.prepareAsync();
+                    } else if (playbackState == Player.STATE_ENDED) {
+                        releaseCardPlayer();
+                        cardPreviewState.onCompletion();
+                        renderCardPreview(
+                                "Selesai — ketuk untuk putar lagi");
+                    }
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    // Error basi dari player lama tidak boleh
+                    // mengubah state player baru.
+                    if (generation != cardPreviewGeneration
+                            || player != cardPlayer) return;
+                    failCardPreview(generation,
+                            "Preview gagal diputar (server/codec).");
+                }
+            });
+            // Jeda pra-frame: playWhenReady mengikuti state;
+            // toggle yang mengubahnya, bukan start paksa.
+            player.setPlayWhenReady(cardPreviewState.state()
+                    != PreviewState.State.PAUSED);
+            player.prepare();
         } catch (Exception e) {
             failCardPreview(generation, "Preview gagal: "
                     + e.getMessage());
@@ -1929,7 +1931,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
                 break;
             case PAUSED:
                 if (cardPlayer != null) {
-                    try { cardPlayer.start(); }
+                    try { cardPlayer.play(); }
                     catch (Exception ignored) { }
                 }
                 cardPreviewState.resume();
@@ -1959,8 +1961,10 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
     }
 
     private static boolean canPreviewVideo(Models.MediaOption option) {
+        // v2.1.0 ExoPlayer: HLS (.m3u8/.ts Reddit) ikut bisa
+        // dipreview; komposit/audio/POST tetap tidak.
         return option != null && option.kind == Models.Kind.VIDEO
-                && !option.hls && !option.isComposite()
+                && !option.isComposite()
                 && !option.extractAudio
                 && (option.postBody == null || option.postBody.isEmpty());
     }
@@ -1983,7 +1987,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
 
     private void warnPreviewUnavailable() {
         toast("Preview tidak tersedia untuk pilihan ini "
-                + "(HLS/komposit/audio). Unduhannya tetap bisa.");
+                + "(komposit/audio). Unduhannya tetap bisa.");
     }
 
     /** Preview opsi terpilih: video diputar di kartu, foto layar penuh. */
@@ -2048,10 +2052,48 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        final VideoView video = new VideoView(this);
-        root.addView(video, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        // v2.1.0: ExoPlayer + SurfaceView (HLS ikut bisa).
+        // Ukuran mengikuti rasio video (fitWithin) di tengah
+        // latar hitam; MATCH_PARENT polos membuat video melar
+        // mengikuti layar (temuan review v2.1.0).
+        final SurfaceView video = new SurfaceView(this);
+        FrameLayout.LayoutParams videoParams =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT);
+        videoParams.gravity = Gravity.CENTER;
+        root.addView(video, videoParams);
+        final int[] videoDims = {0, 0};
+        final Runnable applyVideoFit = new Runnable() {
+            @Override public void run() {
+                int[] fit = PreviewState.fitWithin(
+                        root.getWidth(), root.getHeight(),
+                        videoDims[0], videoDims[1]);
+                if (fit[0] <= 0 || fit[1] <= 0) return;
+                FrameLayout.LayoutParams params =
+                        (FrameLayout.LayoutParams)
+                                video.getLayoutParams();
+                if (params.width != fit[0]
+                        || params.height != fit[1]) {
+                    params.width = fit[0];
+                    params.height = fit[1];
+                    params.gravity = Gravity.CENTER;
+                    video.setLayoutParams(params);
+                }
+            }
+        };
+        root.addOnLayoutChangeListener(
+                new View.OnLayoutChangeListener() {
+                    @Override public void onLayoutChange(
+                            View v, int l, int t, int r, int b,
+                            int ol, int ot, int orr, int ob) {
+                        // Rotasi/orientasi berubah: pasang ulang
+                        // rasio ke ukuran wadah baru.
+                        applyVideoFit.run();
+                    }
+                });
+        final ExoPlayer player = buildPreviewPlayer(option);
+        player.setVideoSurfaceView(video);
 
         // Kontrol bawah: Putar/Jeda + seek + waktu.
         LinearLayout controls = new LinearLayout(this);
@@ -2104,11 +2146,15 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         });
         playButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (video.isPlaying()) {
-                    video.pause();
+                if (player.isPlaying()) {
+                    player.pause();
                     playButton.setText("Putar");
                 } else {
-                    video.start();
+                    if (player.getPlaybackState()
+                            == Player.STATE_ENDED) {
+                        player.seekTo(0);
+                    }
+                    player.play();
                     playButton.setText("Jeda");
                 }
             }
@@ -2119,9 +2165,9 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
                     public void onProgressChanged(SeekBar bar, int progress,
                                                   boolean fromUser) {
                         if (!fromUser) return;
-                        int duration = video.getDuration();
+                        long duration = player.getDuration();
                         if (duration > 0) {
-                            video.seekTo(duration * progress / 1000);
+                            player.seekTo(duration * progress / 1000);
                         }
                     }
                     @Override public void onStartTrackingTouch(SeekBar bar) { }
@@ -2131,68 +2177,74 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         final Runnable ticker = new Runnable() {
             @Override public void run() {
                 if (!dialog.isShowing()) return;
-                int duration = video.getDuration();
-                int position = video.getCurrentPosition();
+                long duration = player.getDuration();
+                long position = player.getCurrentPosition();
                 if (duration > 0) {
-                    seekBar.setProgress(position * 1000 / duration);
+                    seekBar.setProgress(
+                            (int) (position * 1000 / duration));
                 }
-                timeText.setText(formatDuration(position / 1000)
+                timeText.setText(formatDuration(
+                        (int) (position / 1000))
                         + " / " + formatDuration(
-                                Math.max(0, duration) / 1000));
-                playButton.setText(video.isPlaying() ? "Jeda" : "Putar");
+                                (int) (Math.max(0, duration) / 1000)));
+                playButton.setText(player.isPlaying() ? "Jeda" : "Putar");
                 previewHandler.postDelayed(this, 500);
             }
         };
 
-        video.setOnPreparedListener(
-                new android.media.MediaPlayer.OnPreparedListener() {
-                    @Override
-                    public void onPrepared(android.media.MediaPlayer mp) {
-                        int vw = mp.getVideoWidth();
-                        int vh = mp.getVideoHeight();
-                        if (vw > vh) {
-                            setRequestedOrientation(
-                                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
-                        } else if (vh > vw) {
-                            setRequestedOrientation(
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                        }
-                        video.start();
-                        playButton.setText("Jeda");
-                    }
-                });
-        video.setOnCompletionListener(
-                new android.media.MediaPlayer.OnCompletionListener() {
-                    @Override
-                    public void onCompletion(android.media.MediaPlayer mp) {
-                        playButton.setText("Putar");
-                        seekBar.setProgress(1000);
-                    }
-                });
-        video.setOnErrorListener(
-                new android.media.MediaPlayer.OnErrorListener() {
-                    @Override
-                    public boolean onError(android.media.MediaPlayer mp,
-                                           int what, int extra) {
-                        toast("Preview layar penuh gagal diputar "
-                                + "(server/codec). Coba Download saja.");
-                        dialog.dismiss();
-                        return true;
-                    }
-                });
+        player.addListener(new Player.Listener() {
+            @Override
+            public void onVideoSizeChanged(VideoSize videoSize) {
+                int vw = videoSize.width;
+                int vh = videoSize.height;
+                if (videoSize.unappliedRotationDegrees == 90
+                        || videoSize.unappliedRotationDegrees == 270) {
+                    int swap = vw;
+                    vw = vh;
+                    vh = swap;
+                }
+                if (vw > vh) {
+                    setRequestedOrientation(
+                            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+                } else if (vh > vw) {
+                    setRequestedOrientation(
+                            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                }
+                float pixelRatio = videoSize.pixelWidthHeightRatio;
+                videoDims[0] = pixelRatio > 0
+                        ? Math.round(vw * pixelRatio) : vw;
+                videoDims[1] = vh;
+                applyVideoFit.run();
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (playbackState == Player.STATE_ENDED) {
+                    playButton.setText("Putar");
+                    seekBar.setProgress(1000);
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                toast("Preview layar penuh gagal diputar "
+                        + "(server/codec). Coba Download saja.");
+                dialog.dismiss();
+            }
+        });
         dialog.setOnDismissListener(
                 new android.content.DialogInterface.OnDismissListener() {
                     @Override
                     public void onDismiss(
                             android.content.DialogInterface d) {
                         previewHandler.removeCallbacks(ticker);
-                        try { video.stopPlayback(); }
+                        try { player.release(); }
                         catch (Exception ignored) { }
                         setRequestedOrientation(
                                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                         if (fullscreenDialog == dialog) {
                             fullscreenDialog = null;
-                            fullscreenView = null;
+                            fullscreenPlayer = null;
                             fullscreenTicker = null;
                         }
                     }
@@ -2200,7 +2252,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
 
         fullscreenDialog = dialog;
         animateDialog(dialog);
-        fullscreenView = video;
+        fullscreenPlayer = player;
         fullscreenTicker = ticker;
         dialog.setContentView(root);
         dialog.show();
@@ -2215,10 +2267,8 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
                             | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         }
         try {
-            video.setVideoURI(Uri.parse(option.url),
-                    previewHeaders(option));
-            video.requestFocus();
-            video.start();
+            player.setPlayWhenReady(true);
+            player.prepare();
             previewHandler.post(ticker);
         } catch (Exception e) {
             toast("Preview layar penuh gagal: " + e.getMessage());
@@ -2712,6 +2762,7 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
         final Models.MediaOption option = result.options.get(index);
         confirmQuotaIfNeeded(option.sizeBytes, new Runnable() {
             @Override public void run() {
+                stopPreview();
                 requestDownloadPermissions();
                 manager.startDownload(result, option);
             }
@@ -4943,6 +4994,40 @@ public class MainActivity extends Activity implements DownloadManager.Listener {
             }
         });
         about.addView(githubLink);
+
+        // Changelog dalam aplikasi (v2.0.2, permintaan Nata):
+        // tombol buka-tutup di kartu yang sama, isi konstanta
+        // Changelog.format tanpa jaringan, dari versi terbaru
+        // sampai awal rilis v1.0.
+        final Button changelogButton = button("Changelog", false);
+        setButtonIcon(changelogButton, R.drawable.ic_history,
+                COLOR_TEXT, false);
+        final TextView changelogText = text(
+                Changelog.format(versionName), 13, COLOR_MUTED);
+        changelogText.setPadding(0, dp(12), 0, dp(6));
+        changelogText.setLineSpacing(0, 1.15f);
+        changelogText.setVisibility(View.GONE);
+        changelogButton.setContentDescription(
+                "Changelog, ketuk untuk membuka riwayat versi");
+        changelogButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean show = changelogText.getVisibility()
+                        != View.VISIBLE;
+                changelogText.setVisibility(
+                        show ? View.VISIBLE : View.GONE);
+                changelogButton.setText(show
+                        ? "Changelog (ketuk untuk tutup)"
+                        : "Changelog");
+                changelogButton.setContentDescription(show
+                        ? "Changelog terbuka, ketuk untuk menutup"
+                        : "Changelog, ketuk untuk membuka riwayat versi");
+            }
+        });
+        LinearLayout.LayoutParams changelogParams = matchWrap();
+        changelogParams.topMargin = dp(8);
+        about.addView(changelogButton, changelogParams);
+        about.addView(changelogText);
     }
 
     private TextView text(String value, int sizeSp, int color) {

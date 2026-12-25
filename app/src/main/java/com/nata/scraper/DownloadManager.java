@@ -17,7 +17,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -77,7 +76,10 @@ public final class DownloadManager {
     private volatile boolean cancelled = false;
     /** Snapshot mode tanpa riwayat saat unduhan dimulai (v1.8.3). */
     private volatile boolean currentJobNoHistory = false;
-    private volatile HttpURLConnection activeConnection = null;
+    private volatile Http.Stream activeConnection = null;
+    /** Call OkHttp hop unduhan aktif, didaftarkan sebelum
+     *  execute supaya Batal bekerja saat connect/redirect. */
+    private volatile okhttp3.Call activeCall = null;
     private String downloadingTitle = "";
 
     private DownloadManager(Context context) {
@@ -1139,7 +1141,15 @@ public final class DownloadManager {
         // Status HTTP tiap hop masuk log supaya gagal berikutnya jelas.
         final java.util.List<String> downloadLog = new ArrayList<>();
         downloadLog.add("Unduhan pilihan: " + option.label);
-        HttpURLConnection conn;
+        Http.Stream conn;
+        Http.CallListener registerCall = new Http.CallListener() {
+            @Override public void onCall(okhttp3.Call call) {
+                activeCall = call;
+                // Batal ditekan sebelum call terdaftar: batalkan
+                // sekarang juga, jangan tunggu body mengalir.
+                if (cancelled) call.cancel();
+            }
+        };
         try {
             if (option.postBody != null && !option.postBody.isEmpty()) {
                 conn = http.openPostStream(option.url,
@@ -1147,11 +1157,17 @@ public final class DownloadManager {
                                 java.nio.charset.StandardCharsets.UTF_8),
                         option.postContentType, option.referer,
                         option.userAgent, option.cookie,
-                        option.postHeaders, downloadLog);
+                        option.postHeaders, downloadLog, registerCall);
             } else {
                 conn = http.openStream(option.url, option.referer,
-                        option.userAgent, option.cookie, downloadLog);
+                        option.userAgent, option.cookie, downloadLog,
+                        registerCall);
             }
+        } catch (IOException | RuntimeException e) {
+            // Gagal/batal saat connect/redirect: jangan sisakan
+            // call basi terdaftar.
+            activeCall = null;
+            throw e;
         } finally {
             scraped.log.addAll(downloadLog);
             final String logText = scraped.logText();
@@ -1161,9 +1177,9 @@ public final class DownloadManager {
         }
         activeConnection = conn;
         try {
-            long total = conn.getContentLengthLong();
+            long total = conn.contentLength;
             long done = 0;
-            try (InputStream in = Http.wrap(conn);
+            try (InputStream in = conn.input;
                  FileOutputStream out = new FileOutputStream(dest)) {
                 byte[] buffer = new byte[64 * 1024];
                 int read;
@@ -1186,7 +1202,8 @@ public final class DownloadManager {
             sink.onProgress(100, formatBytes(done));
         } finally {
             activeConnection = null;
-            conn.disconnect();
+            activeCall = null;
+            conn.close();
         }
     }
 
@@ -1347,8 +1364,10 @@ public final class DownloadManager {
 
     public void cancel() {
         cancelled = true;
-        HttpURLConnection conn = activeConnection;
-        if (conn != null) conn.disconnect();
+        okhttp3.Call call = activeCall;
+        if (call != null) call.cancel();
+        Http.Stream conn = activeConnection;
+        if (conn != null) conn.cancel();
     }
 
     private File tempDir() {

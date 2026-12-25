@@ -29,16 +29,19 @@ diimplementasikan ulang secara orisinal di Java, bukan menyalin kode
 Node-nya. Untuk video YouTube, pakai NataDL (berbasis yt-dlp);
 Hako hanya menyediakan YouTube **audio saja** via pihak ketiga.
 
-- Package: `com.nata.scraper`, versi 2.0.1 (versionCode 36)
-- minSdk 26 (Android 8), targetSdk 34, APK universal (murni Java,
-  tanpa native library, ukuran 198.240 byte / ±194 KB)
+- Package: `com.nata.scraper`, versi 2.1.0 (versionCode 38)
+- minSdk 26 (Android 8), targetSdk 34, APK universal (tanpa
+  native library, ukuran 1.141.206 byte / ±1,2 MB)
 - **Download:** [GitHub Releases](https://github.com/Nataslamet/Hako/releases)
   — SHA-256 + fingerprint sertifikat ada di catatan tiap rilis dan
   [SECURITY.md](SECURITY.md); privasi di [PRIVACY.md](PRIVACY.md)
 - UI Bahasa Indonesia, tema Terang/Gelap/Ikuti sistem, palet
   charcoal/cream/teal gelap elegan (v2.0.0, tanpa ungu); logo
   garis horizontal bertumpuk membentuk kotak
-- Tanpa dependensi eksternal: hanya framework Android + `org.json` bawaan
+- Library resmi sejak v2.1.0 (Apache 2.0): OkHttp 5.4.0 (Square)
+  untuk jaringan dan ExoPlayer/Media3 1.11.2 (Google) untuk
+  preview video termasuk HLS; artefak terkunci checksum-nya di
+  `deps.lock`, diunduh build.sh dari Maven Central/Google Maven
 
 ## Platform yang didukung
 
@@ -321,13 +324,33 @@ Krakenfiles Turnstile). Bilibili.tv juga belum didukung.
     poster thumbnail dan indikator memuat sampai frame pertama
     benar-benar tampil (sebelumnya VideoView tampil kotak hitam
     polos selama memuat). Ketuk area preview untuk jeda/putar;
-    error/timeout kembali ke poster dengan pesan. Package tetap
+    error/timeout kembali ke poster dengan pesan. Sejak v2.1.0
+    mesin preview-nya ExoPlayer/Media3 dengan perilaku poster
+    yang sama. Package tetap
     `com.nata.scraper` atas keputusan pemilik (ganti package =
     aplikasi baru + riwayat kosong).
+37. **Username di nama file story IG (v2.0.2)** — unduhan story
+    Instagram tersimpan sebagai `username_Story_Hako.mp4`;
+    username diambil dari URL story/reel ber-username di semua
+    jalur IG (langsung, FastDL, InDown, Cobalt), bukan lagi
+    `Instagram (beta)_Hako.mp4` tanpa username.
+38. **Changelog dalam aplikasi (v2.0.2)** — Pengaturan →
+    Tentang & Bantuan → Changelog: riwayat versi dari rilis
+    terbaru sampai awal rilis v1.0, versi berjalan ditandai,
+    tanpa jaringan.
+39. **Library resmi OkHttp + ExoPlayer (v2.1.0)** — jaringan
+    memakai OkHttp 5.4.0 (Square, Apache 2.0): koneksi dipakai
+    ulang, retry otomatis, header/cookie sesi tetap persis
+    seperti sebelumnya. Preview kartu dan layar penuh memakai
+    ExoPlayer/Media3 1.11.2 (Google, Apache 2.0) lewat
+    OkHttpDataSource (header Referer/UA/Cookie diteruskan),
+    poster + "Memuat preview…" sampai frame pertama tampil
+    dipertahankan, dan video HLS (.m3u8/.ts Reddit) kini bisa
+    dipreview. APK naik dari ±198 KB ke ±1,2 MB.
 
 ## Cara pakai
 
-1. Install `Hako-v2.0.1.apk` dari [Releases](https://github.com/Nataslamet/Hako/releases) (izinkan "install aplikasi tidak
+1. Install `Hako-v2.1.0.apk` dari [Releases](https://github.com/Nataslamet/Hako/releases) (izinkan "install aplikasi tidak
    dikenal" untuk aplikasi Files/browser yang dipakai membuka APK).
 2. Copy link video/foto/lagu, buka Hako lalu ketuk Analisis
    pada banner clipboard, atau Share → Hako, atau widget
@@ -339,10 +362,10 @@ Krakenfiles Turnstile). Bilibili.tv juga belum didukung.
 
 ## Cara build
 
-Prasyarat: JDK 17 dan Android SDK platform 34 + build-tools 34.0.0.
+Prasyarat: JDK 17, Android SDK platform 36 + build-tools 36.0.0, curl, unzip, python3. Dependensi diunduh dari repo resmi dan diverifikasi SHA-256-nya terhadap `deps.lock`.
 
 ```bash
-# Build manual (aapt2 + javac + d8 + zipalign + apksigner)
+# Build manual (aapt2 + javac + R8 + zipalign + apksigner)
 KEYSTORE_PASSWORD='password-keystore-kamu' ./build.sh
 
 # Atau Gradle di mesin normal
@@ -365,9 +388,13 @@ menimpa versi lama tanpa uninstall.
 - **Status tes HP fisik**: v1.9.1 sudah dites Nata di Galaxy A56
   (25 Desember 2026) dan dirilis di repo lama. Di v2.0.0 Nata
   menemukan preview video di kartu tampil hitam polos (25
-  Desember 2026); v2.0.1 memperbaikinya dan baru lulus build +
-  tes JVM dari komputer riset, checklist A56 ada di
-  CHANGELOG-v2.0.1.md. Hasil gabungan segmen HLS (terutama video
+  Desember 2026); v2.0.1 memperbaikinya dan lulus tes A56
+  (preview tampil, tidak hitam) lalu dirilis. v2.0.2
+  memperbaiki nama file story IG tanpa username dan changelog
+  dalam aplikasi; v2.1.0 mengganti jaringan ke OkHttp dan
+  preview ke ExoPlayer/Media3. Keduanya baru lulus build +
+  tes JVM dari komputer, belum dites di Galaxy A56 dan belum
+  dirilis; checklist A56 ada di CHANGELOG-v2.1.0.md. Hasil gabungan segmen HLS (terutama video
   Reddit `.ts`) tetap layak dites pemutarannya di galeri tiap ada
   perubahan jalur HLS.
 - TikTok post foto/foto live: video gerak asli foto live tidak

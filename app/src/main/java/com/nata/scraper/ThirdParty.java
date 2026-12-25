@@ -93,6 +93,14 @@ public final class ThirdParty {
             final String url, Models.ScrapeException directError)
             throws Models.ScrapeException {
         final Chain chain = new Chain("Instagram (beta)", url, directError);
+        // FastDL/InDown/Cobalt tidak mengisi username/judul;
+        // ambil dari URL story/reel ber-username supaya nama
+        // file username_Story_Hako, bukan "Instagram (beta)_Hako"
+        // (bug A56 Nata 25 Des 2026 20:23 WIB, v2.0.2). Layanan
+        // yang mengisi username sendiri tidak ditimpa karena
+        // enrich hanya mengisi yang kosong dan Cobalt hanya
+        // mengisi username bila kosong.
+        InstagramUrl.enrich(chain.result);
         Models.ScrapeResult r = chain.tryService("FastDL", new Service() {
             @Override public Models.ScrapeResult run() throws Exception {
                 return instagramViaKsearch("fastdl.to", "FastDL", url,

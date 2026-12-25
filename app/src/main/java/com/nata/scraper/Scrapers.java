@@ -1389,6 +1389,10 @@ public final class Scrapers {
                     : "Media Instagram tidak ditemukan di halaman embed (beta).",
                     result.log);
         }
+        // Story/reel ber-username: username dari URL bila halaman
+        // tidak memberikannya; story tanpa judul -> "Story"
+        // (nama file username_Story_Hako, v2.0.2).
+        InstagramUrl.enrich(result);
         result.note = "Instagram masih beta: kadang kena login wall.";
         return result;
     }

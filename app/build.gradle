@@ -4,14 +4,14 @@ plugins {
 
 android {
     namespace 'com.nata.scraper'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId 'com.nata.scraper'
         minSdk 26
         targetSdk 34
-        versionCode 36
-        versionName '2.0.1'
+        versionCode 38
+        versionName '2.1.0'
         // Murni Java tanpa native lib: APK universal, tidak dibatasi ABI.
     }
 
@@ -34,8 +34,11 @@ android {
             if (signingConfigs.release.storeFile != null) {
                 signingConfig signingConfigs.release
             }
-            minifyEnabled false
+            minifyEnabled true
             shrinkResources false
+            proguardFiles getDefaultProguardFile(
+                    'proguard-android-optimize.txt'),
+                    '../proguard-rules.pro' 
         }
     }
 
@@ -45,6 +48,13 @@ android {
     }
 }
 
-// Tanpa dependensi eksternal: hanya framework Android + org.json bawaan.
+// Library resmi OkHttp + Media3 (Apache 2.0) sejak v2.1.0.
 dependencies {
+    // Library resmi sejak v2.1.0 (Apache 2.0). Build manual
+    // memakai artefak yang sama, terkunci di ../deps.lock.
+    // OkHttp 5.4.0 (5.5.x butuh compileSdk 37).
+    implementation 'com.squareup.okhttp3:okhttp-android:5.4.0'
+    implementation 'androidx.media3:media3-exoplayer:1.11.2'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.11.2'
+    implementation 'androidx.media3:media3-datasource-okhttp:1.11.2'
 }

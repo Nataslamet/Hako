@@ -14,5 +14,9 @@ research/results.json
 __pycache__/
 *.pyc
 
+# Binary dependensi (diunduh build.sh, checksum di deps.lock)
+libs/*.aar
+libs/*.jar
+
 # Lain-lain
 .DS_Store

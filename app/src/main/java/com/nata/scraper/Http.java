@@ -3,19 +3,34 @@ package com.nata.scraper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
+import okhttp3.Call;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.ResponseBody;
+
 /**
- * HTTP client tipis di atas HttpURLConnection: User-Agent realistis,
- * redirect diikuti manual (supaya cookie ikut), cookie jar sederhana,
- * gzip, dan batas ukuran baca. Tanpa dependensi eksternal.
+ * HTTP client Hako di atas OkHttp 5.4.0 (Square, Apache 2.0,
+ * sejak v2.1.0 atas keputusan Nata): connection pooling,
+ * retry koneksi gagal, HTTP/2, dan gzip. API publik dan isi
+ * header/cookie dipertahankan persis seperti versi lama
+ * berbasis HttpURLConnection (lihat HttpHeaders) supaya
+ * parser 21 platform tidak berubah perilakunya. Redirect
+ * diikuti manual (maks 8 hop) supaya cookie sesi ikut dan
+ * status tiap hop bisa dicatat ke log unduhan.
+ *
+ * Satu OkHttpClient bersama dipakai semua instance Http
+ * (pool koneksi yang sama); cookie jar tetap per instance
+ * karena sesi analisis tiap platform tidak boleh tercampur.
  */
 public final class Http {
 
@@ -29,7 +44,32 @@ public final class Http {
     private static final int MAX_TEXT_BYTES = 10 * 1024 * 1024;
     private static final int MAX_REDIRECTS = 8;
 
+    private static final OkHttpClient SHARED = new OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
+            .writeTimeout(40, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            // Redirect manual: cookie jar + log per hop.
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build();
+
+    /** Client bersama (pool yang sama) untuk preview/update. */
+    public static OkHttpClient sharedClient() {
+        return SHARED;
+    }
+
     private final Map<String, String> cookies = new LinkedHashMap<>();
+
+    /**
+     * Dipanggil dengan Call OkHttp SEBELUM execute tiap hop
+     * unduhan, supaya tombol Batal bisa membatalkan fase
+     * connect/redirect juga, bukan hanya saat body mengalir
+     * (temuan review v2.1.0).
+     */
+    public interface CallListener {
+        void onCall(Call call);
+    }
 
     /** Respons teks + status + URL akhir setelah redirect. */
     public static final class Response {
@@ -64,13 +104,60 @@ public final class Http {
         }
     }
 
+    /**
+     * Stream unduhan yang sedang terbuka (pengganti
+     * HttpURLConnection lama). Pemanggil WAJIB menutupnya;
+     * cancel() membatalkan permintaan dari thread lain
+     * (tombol Batal DownloadManager).
+     */
+    public static final class Stream implements java.io.Closeable {
+        public final int status;
+        public final String contentType;
+        public final long contentLength;
+        public final InputStream input;
+        private final Call call;
+        private final okhttp3.Response response;
+
+        Stream(Call call, okhttp3.Response response) throws IOException {
+            this.call = call;
+            this.response = response;
+            this.status = response.code();
+            ResponseBody body = response.body();
+            this.contentType = body == null || body.contentType() == null
+                    ? "" : body.contentType().toString();
+            this.contentLength = body == null ? -1 : body.contentLength();
+            InputStream raw = body == null
+                    ? new java.io.ByteArrayInputStream(new byte[0])
+                    : body.byteStream();
+            try {
+                this.input = wrapGzip(response, raw);
+            } catch (IOException | RuntimeException e) {
+                // Header gzip tapi body rusak: jangan bocorkan
+                // response/koneksi (temuan review v2.1.0).
+                response.close();
+                throw e;
+            }
+        }
+
+        public void cancel() {
+            call.cancel();
+        }
+
+        @Override public void close() {
+            try { input.close(); } catch (Exception ignored) { }
+            response.close();
+        }
+    }
+
     /** GET halaman HTML dengan header browser lengkap. */
     public Response get(String url) throws IOException {
         return get(url, UA_DESKTOP, null);
     }
 
-    public Response get(String url, String userAgent, String referer) throws IOException {
-        return request(url, userAgent, referer, true);
+    public Response get(String url, String userAgent, String referer)
+            throws IOException {
+        return execute(url, "GET", null, null, userAgent, referer,
+                null, null, true, false);
     }
 
     /**
@@ -85,89 +172,54 @@ public final class Http {
 
     public Response getApi(String url, String userAgent, String referer)
             throws IOException {
-        return request(url, userAgent, referer, false);
+        return execute(url, "GET", null, null, userAgent, referer,
+                null, null, false, false);
     }
 
     /** GET API dengan header tambahan (tanda tangan layanan, dll). */
     public Response getApi(String url, String userAgent, String referer,
                            Map<String, String> extraHeaders)
             throws IOException {
-        String current = url;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = open(current, userAgent, referer, false);
-            conn.setInstanceFollowRedirects(false);
-            if (extraHeaders != null) {
-                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
-                    conn.setRequestProperty(e.getKey(), e.getValue());
-                }
-            }
-            int status = conn.getResponseCode();
-            storeCookies(conn);
-            if (status == 301 || status == 302 || status == 303
-                    || status == 307 || status == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.isEmpty()) {
-                    throw new IOException(
-                            "Redirect tanpa Location (HTTP " + status + ")");
-                }
-                current = new URL(new URL(current), location).toString();
-                continue;
-            }
-            String body = readText(conn, status);
-            String type = conn.getContentType();
-            Map<String, String> headers = responseHeaders(conn);
-            conn.disconnect();
-            return new Response(status, body, current, type, headers);
-        }
-        throw new IOException("Terlalu banyak redirect");
-    }
-
-    private Response request(String url, String userAgent, String referer,
-                             boolean page) throws IOException {
-        String current = url;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = open(current, userAgent, referer, page);
-            conn.setInstanceFollowRedirects(false);
-            int status = conn.getResponseCode();
-            storeCookies(conn);
-            if (status == 301 || status == 302 || status == 303
-                    || status == 307 || status == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.isEmpty()) {
-                    throw new IOException("Redirect tanpa Location (HTTP " + status + ")");
-                }
-                current = new URL(new URL(current), location).toString();
-                continue;
-            }
-            String body = readText(conn, status);
-            String type = conn.getContentType();
-            Map<String, String> headers = responseHeaders(conn);
-            conn.disconnect();
-            return new Response(status, body, current, type, headers);
-        }
-        throw new IOException("Terlalu banyak redirect");
+        return execute(url, "GET", null, null, userAgent, referer,
+                null, extraHeaders, false, false);
     }
 
     /** Status HEAD (fallback GET range kecil). -1 kalau gagal jaringan. */
     public int headStatus(String url, String referer) {
         try {
-            HttpURLConnection conn = open(url, UA_DESKTOP, referer, false);
-            conn.setRequestMethod("HEAD");
-            conn.setInstanceFollowRedirects(true);
-            int status = conn.getResponseCode();
-            conn.disconnect();
+            int status = executeStatus(url, "HEAD", referer, null, true);
             if (status == 403 || status == 405) {
-                HttpURLConnection get = open(url, UA_DESKTOP, referer, false);
-                get.setRequestProperty("Range", "bytes=0-1023");
-                get.setInstanceFollowRedirects(true);
-                status = get.getResponseCode();
-                get.disconnect();
+                Map<String, String> range = new LinkedHashMap<>();
+                range.put("Range", "bytes=0-1023");
+                status = executeStatus(url, "GET", referer, range, true);
             }
             return status;
         } catch (Exception e) {
             return -1;
+        }
+    }
+
+    private int executeStatus(String url, String method, String referer,
+                              Map<String, String> extraHeaders,
+                              boolean followRedirects) throws IOException {
+        OkHttpClient client = SHARED.newBuilder()
+                .followRedirects(followRedirects)
+                .followSslRedirects(followRedirects)
+                .build();
+        Request.Builder builder = new Request.Builder()
+                .url(url)
+                .method(method, null);
+        applyHeaders(builder, HttpHeaders.base(url, UA_DESKTOP, referer,
+                false, HttpHeaders.cookieHeader(cookies)));
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                builder.header(e.getKey(), e.getValue());
+            }
+        }
+        try (okhttp3.Response response =
+                     client.newCall(builder.build()).execute()) {
+            storeCookies(response);
+            return response.code();
         }
     }
 
@@ -180,39 +232,52 @@ public final class Http {
      */
     public long probeSize(String url, String referer) {
         String current = url;
+        OkHttpClient client = SHARED.newBuilder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .build();
         try {
             for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                HttpURLConnection conn = open(current, UA_MOBILE, referer, false);
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(8000);
-                conn.setRequestProperty("Range", "bytes=0-0");
-                conn.setInstanceFollowRedirects(false);
-                int status = conn.getResponseCode();
-                if (status == 301 || status == 302 || status == 303
-                        || status == 307 || status == 308) {
-                    String location = conn.getHeaderField("Location");
-                    conn.disconnect();
-                    if (location == null || location.isEmpty()) return -1;
-                    current = new URL(new URL(current), location).toString();
-                    continue;
-                }
-                long size = -1;
-                String range = conn.getHeaderField("Content-Range");
-                if (range != null) {
-                    int slash = range.lastIndexOf('/');
-                    if (slash >= 0) {
-                        try {
-                            size = Long.parseLong(
-                                    range.substring(slash + 1).trim());
-                        } catch (NumberFormatException ignored) {
+                Request.Builder builder = new Request.Builder()
+                        .url(current)
+                        .header("Range", "bytes=0-0");
+                applyHeaders(builder, HttpHeaders.base(current,
+                        UA_MOBILE, referer, false,
+                        HttpHeaders.cookieHeader(cookies)));
+                // Range dipasang sebelum header dasar; pastikan
+                // tidak tertimpa header dasar (tidak ada Range di
+                // sana, tapi urutan ini menjaga maksudnya jelas).
+                builder.header("Range", "bytes=0-0");
+                try (okhttp3.Response response =
+                             client.newCall(builder.build()).execute()) {
+                    int status = response.code();
+                    if (HttpHeaders.isRedirect(status)) {
+                        String location = response.header("Location");
+                        if (location == null || location.isEmpty()) {
+                            return -1;
+                        }
+                        current = new URL(new URL(current), location)
+                                .toString();
+                        continue;
+                    }
+                    long size = -1;
+                    String range = response.header("Content-Range");
+                    if (range != null) {
+                        int slash = range.lastIndexOf('/');
+                        if (slash >= 0) {
+                            try {
+                                size = Long.parseLong(
+                                        range.substring(slash + 1).trim());
+                            } catch (NumberFormatException ignored) {
+                            }
                         }
                     }
+                    if (size <= 0 && status == 200
+                            && response.body() != null) {
+                        size = response.body().contentLength();
+                    }
+                    return size > 0 ? size : -1;
                 }
-                if (size <= 0 && status == 200) {
-                    size = conn.getContentLengthLong();
-                }
-                conn.disconnect();
-                return size > 0 ? size : -1;
             }
         } catch (Exception ignored) {
         }
@@ -221,45 +286,25 @@ public final class Http {
 
     /** Cookie jar sebagai header Cookie (untuk dibawa ke unduhan media). */
     public String cookieHeader() {
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, String> e : cookies.entrySet()) {
-            if (sb.length() > 0) sb.append("; ");
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        return sb.toString();
+        return HttpHeaders.cookieHeader(cookies);
     }
 
     /** Isi cookie jar dari header Cookie sesi analisis. */
     public void setCookies(String header) {
-        if (header == null) return;
-        for (String pair : header.split(";")) {
-            int eq = pair.indexOf('=');
-            if (eq > 0) cookies.put(pair.substring(0, eq).trim(),
-                    pair.substring(eq + 1).trim());
-        }
+        HttpHeaders.parseCookieHeader(cookies, header);
     }
 
     /** POST JSON (API Cobalt publik), respons teks. */
     public Response postJson(String url, String json) throws IOException {
-        HttpURLConnection conn = open(url, UA_DESKTOP, null, false);
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
+        Map<String, String> extra = new LinkedHashMap<>();
         // Cobalt menolak Accept gabungan ("application/json, text/plain,
         // */*") dengan error.api.header.accept (terbukti di HP + VM
         // 18 Des 2026); dia hanya menerima persis application/json.
-        conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("Content-Type", "application/json");
-        byte[] body = json.getBytes(StandardCharsets.UTF_8);
-        conn.setFixedLengthStreamingMode(body.length);
-        try (OutputStream out = conn.getOutputStream()) {
-            out.write(body);
-        }
-        int status = conn.getResponseCode();
-        storeCookies(conn);
-        String text = readText(conn, status);
-        String type = conn.getContentType();
-        conn.disconnect();
-        return new Response(status, text, url, type);
+        extra.put("Accept", "application/json");
+        return execute(url, "POST",
+                json.getBytes(StandardCharsets.UTF_8),
+                "application/json", UA_DESKTOP, null, null, extra,
+                false, false);
     }
 
     /**
@@ -269,43 +314,13 @@ public final class Http {
      */
     public Response postForm(String url, String formBody, String referer,
                              String origin) throws IOException {
-        HttpURLConnection conn = open(url, UA_MOBILE, referer, false);
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setRequestProperty("Accept", "application/json, text/javascript, */*; q=0.01");
-        conn.setRequestProperty("Content-Type",
-                "application/x-www-form-urlencoded; charset=UTF-8");
-        conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
-        if (origin != null && !origin.isEmpty()) {
-            conn.setRequestProperty("Origin", origin);
-        }
-        byte[] body = formBody.getBytes(StandardCharsets.UTF_8);
-        conn.setFixedLengthStreamingMode(body.length);
-        try (OutputStream out = conn.getOutputStream()) {
-            out.write(body);
-        }
-        int status = conn.getResponseCode();
-        storeCookies(conn);
-        String text = readText(conn, status);
-        String type = conn.getContentType();
-        conn.disconnect();
-        return new Response(status, text, url, type);
-    }
-
-    private static Map<String, String> responseHeaders(
-            HttpURLConnection conn) {
-        Map<String, String> headers = new LinkedHashMap<>();
-        try {
-            for (Map.Entry<String, List<String>> e
-                    : conn.getHeaderFields().entrySet()) {
-                if (e.getKey() == null || e.getValue() == null
-                        || e.getValue().isEmpty()) continue;
-                headers.put(e.getKey().toLowerCase(java.util.Locale.US),
-                        e.getValue().get(0));
-            }
-        } catch (Exception ignored) {
-        }
-        return headers;
+        Map<String, String> extra = new LinkedHashMap<>();
+        extra.put("Accept",
+                "application/json, text/javascript, */*; q=0.01");
+        return execute(url, "POST",
+                formBody.getBytes(StandardCharsets.UTF_8),
+                "application/x-www-form-urlencoded; charset=UTF-8",
+                UA_MOBILE, referer, origin, extra, false, true);
     }
 
     /**
@@ -318,64 +333,9 @@ public final class Http {
                          String userAgent, String referer, String origin,
                          Map<String, String> extraHeaders, boolean ajax)
             throws IOException {
-        String current = url;
-        byte[] currentBody = body;
-        String currentType = contentType;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = open(current,
-                    userAgent == null ? UA_DESKTOP : userAgent,
-                    referer, false);
-            conn.setInstanceFollowRedirects(false);
-            if (currentBody == null) {
-                conn.setRequestMethod("GET");
-            } else {
-                conn.setRequestMethod("POST");
-                conn.setDoOutput(true);
-                if (currentType != null) {
-                    conn.setRequestProperty("Content-Type", currentType);
-                }
-                if (ajax) {
-                    conn.setRequestProperty("X-Requested-With",
-                            "XMLHttpRequest");
-                }
-                if (origin != null && !origin.isEmpty()) {
-                    conn.setRequestProperty("Origin", origin);
-                }
-                if (extraHeaders != null) {
-                    for (Map.Entry<String, String> e
-                            : extraHeaders.entrySet()) {
-                        conn.setRequestProperty(e.getKey(), e.getValue());
-                    }
-                }
-                conn.setFixedLengthStreamingMode(currentBody.length);
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(currentBody);
-                }
-            }
-            int status = conn.getResponseCode();
-            storeCookies(conn);
-            if (status == 301 || status == 302 || status == 303
-                    || status == 307 || status == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.isEmpty()) {
-                    throw new IOException(
-                            "Redirect tanpa Location (HTTP " + status + ")");
-                }
-                current = new URL(new URL(current), location).toString();
-                if (status != 307 && status != 308) {
-                    currentBody = null;
-                    currentType = null;
-                }
-                continue;
-            }
-            String text = readText(conn, status);
-            String type = conn.getContentType();
-            Map<String, String> headers = responseHeaders(conn);
-            conn.disconnect();
-            return new Response(status, text, current, type, headers);
-        }
-        throw new IOException("Terlalu banyak redirect");
+        return execute(url, "POST", body, contentType,
+                userAgent == null ? UA_DESKTOP : userAgent,
+                referer, origin, extraHeaders, false, ajax);
     }
 
     /** POST form dengan UA/Referer/Origin/header bebas. */
@@ -419,8 +379,87 @@ public final class Http {
                 userAgent, referer, origin, extraHeaders, true);
     }
 
-    /** Buka koneksi GET untuk streaming download; pemanggil yang menutup. */
-    public HttpURLConnection openStream(String url, String referer) throws IOException {
+    /**
+     * Inti semua request teks: redirect manual maks 8 hop,
+     * cookie disimpan tiap hop, body dibaca berbatas
+     * MAX_TEXT_BYTES, response SELALU ditutup.
+     */
+    private Response execute(String url, String method, byte[] body,
+                             String contentType, String userAgent,
+                             String referer, String origin,
+                             Map<String, String> extraHeaders,
+                             boolean page, boolean ajax)
+            throws IOException {
+        String current = url;
+        byte[] currentBody = body;
+        String currentType = contentType;
+        String currentMethod = method;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            Request.Builder builder = new Request.Builder().url(current);
+            applyHeaders(builder, HttpHeaders.base(current, userAgent,
+                    referer, page, HttpHeaders.cookieHeader(cookies)));
+            if ("POST".equals(currentMethod) && currentBody != null) {
+                if (ajax) {
+                    builder.header("X-Requested-With", "XMLHttpRequest");
+                }
+                if (origin != null && !origin.isEmpty()) {
+                    builder.header("Origin", origin);
+                }
+                if (extraHeaders != null) {
+                    for (Map.Entry<String, String> e
+                            : extraHeaders.entrySet()) {
+                        builder.header(e.getKey(), e.getValue());
+                    }
+                }
+                builder.post(RequestBody.create(currentBody,
+                        currentType == null ? null
+                                : MediaType.parse(currentType)));
+            } else {
+                // GET (termasuk redirect POST->GET): header
+                // tambahan tetap dibawa seperti jalur GET lama
+                // (getApi bertanda tangan layanan).
+                if (extraHeaders != null
+                        && "GET".equals(method)) {
+                    for (Map.Entry<String, String> e
+                            : extraHeaders.entrySet()) {
+                        builder.header(e.getKey(), e.getValue());
+                    }
+                }
+                builder.get();
+            }
+            try (okhttp3.Response response =
+                         SHARED.newCall(builder.build()).execute()) {
+                storeCookies(response);
+                int status = response.code();
+                if (HttpHeaders.isRedirect(status)) {
+                    String location = response.header("Location");
+                    if (location == null || location.isEmpty()) {
+                        throw new IOException(
+                                "Redirect tanpa Location (HTTP "
+                                        + status + ")");
+                    }
+                    current = new URL(new URL(current), location)
+                            .toString();
+                    if (!HttpHeaders.redirectKeepsPost(status)) {
+                        currentBody = null;
+                        currentType = null;
+                        currentMethod = "GET";
+                    }
+                    continue;
+                }
+                String text = readText(response);
+                String type = response.header("Content-Type");
+                return new Response(status, text, current,
+                        type == null ? "" : type,
+                        responseHeaders(response));
+            }
+        }
+        throw new IOException("Terlalu banyak redirect");
+    }
+
+    /** Buka stream GET untuk unduhan; pemanggil yang menutup. */
+    public Stream openStream(String url, String referer)
+            throws IOException {
         return openStream(url, referer, null, null, null);
     }
 
@@ -431,48 +470,23 @@ public final class Http {
      * analisis (terbukti dari VM 18 Des 2026: tanpa cookie 403 di semua
      * UA, dengan cookie analisis 206).
      */
-    public HttpURLConnection openStream(String url, String referer,
-                                        String userAgent, String cookie,
-                                        List<String> log) throws IOException {
+    public Stream openStream(String url, String referer,
+                             String userAgent, String cookie,
+                             List<String> log) throws IOException {
         if (cookie != null && !cookie.isEmpty()) setCookies(cookie);
         String ua = userAgent == null || userAgent.isEmpty()
                 ? UA_DESKTOP : userAgent;
-        String current = url;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = open(current, ua, referer, false);
-            conn.setInstanceFollowRedirects(false);
-            int status = conn.getResponseCode();
-            storeCookies(conn);
-            if (log != null) {
-                log.add("Unduhan hop " + (hop + 1) + ": HTTP " + status
-                        + " dari " + redact(current));
-            }
-            if (status == 301 || status == 302 || status == 303
-                    || status == 307 || status == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.isEmpty()) {
-                    throw new IOException("Redirect tanpa Location (HTTP " + status + ")");
-                }
-                current = new URL(new URL(current), location).toString();
-                continue;
-            }
-            if (status < 200 || status >= 300) {
-                conn.disconnect();
-                throw new IOException("HTTP " + status + " saat mengunduh file");
-            }
-            return conn;
-        }
-        throw new IOException("Terlalu banyak redirect");
+        return openStreamInternal(url, null, null, referer, ua,
+                null, log, "Unduhan hop ", null);
     }
 
     /**
-     * Buka koneksi POST untuk streaming download (Spotify via
-     * Spotisaver): body + header tanda tangan dari opsi, cookie sesi
-     * analisis ikut. Redirect 307/308 diulang sebagai POST,
-     * 301/302/303 diikuti sebagai GET.
+     * Buka stream POST untuk unduhan (Spotify via Spotisaver):
+     * body + header tanda tangan dari opsi, cookie sesi analisis
+     * ikut. Redirect 307/308 diulang sebagai POST, 301/302/303
+     * diikuti sebagai GET.
      */
-    public HttpURLConnection openPostStream(
+    public Stream openPostStream(
             String url, byte[] body, String contentType, String referer,
             String userAgent, String cookie,
             Map<String, String> extraHeaders, List<String> log)
@@ -480,60 +494,104 @@ public final class Http {
         if (cookie != null && !cookie.isEmpty()) setCookies(cookie);
         String ua = userAgent == null || userAgent.isEmpty()
                 ? UA_DESKTOP : userAgent;
+        return openStreamInternal(url, body, contentType, referer, ua,
+                extraHeaders, log, "Unduhan POST hop ", null);
+    }
+
+    /** Seperti openStream, tapi Call tiap hop didaftarkan dulu. */
+    public Stream openStream(String url, String referer,
+                             String userAgent, String cookie,
+                             List<String> log,
+                             CallListener listener) throws IOException {
+        if (cookie != null && !cookie.isEmpty()) setCookies(cookie);
+        String ua = userAgent == null || userAgent.isEmpty()
+                ? UA_DESKTOP : userAgent;
+        return openStreamInternal(url, null, null, referer, ua,
+                null, log, "Unduhan hop ", listener);
+    }
+
+    /** Seperti openPostStream, tapi Call tiap hop didaftarkan dulu. */
+    public Stream openPostStream(
+            String url, byte[] body, String contentType, String referer,
+            String userAgent, String cookie,
+            Map<String, String> extraHeaders, List<String> log,
+            CallListener listener) throws IOException {
+        if (cookie != null && !cookie.isEmpty()) setCookies(cookie);
+        String ua = userAgent == null || userAgent.isEmpty()
+                ? UA_DESKTOP : userAgent;
+        return openStreamInternal(url, body, contentType, referer, ua,
+                extraHeaders, log, "Unduhan POST hop ", listener);
+    }
+
+    private Stream openStreamInternal(String url, byte[] body,
+                                      String contentType, String referer,
+                                      String userAgent,
+                                      Map<String, String> extraHeaders,
+                                      List<String> log,
+                                      String logPrefix,
+                                      CallListener listener)
+            throws IOException {
         String current = url;
         byte[] currentBody = body;
+        // Unduhan file besar: read timeout panjang seperti
+        // jalur POST lama (120 dtk antar byte).
+        OkHttpClient client = SHARED.newBuilder()
+                .readTimeout(120, TimeUnit.SECONDS)
+                .build();
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpURLConnection conn = open(current, ua, referer, false);
-            conn.setInstanceFollowRedirects(false);
-            conn.setReadTimeout(120000);
+            Request.Builder builder = new Request.Builder().url(current);
+            applyHeaders(builder, HttpHeaders.base(current, userAgent,
+                    referer, false, HttpHeaders.cookieHeader(cookies)));
             if (currentBody == null) {
-                conn.setRequestMethod("GET");
+                builder.get();
             } else {
-                conn.setRequestMethod("POST");
-                conn.setDoOutput(true);
-                if (contentType != null && !contentType.isEmpty()) {
-                    conn.setRequestProperty("Content-Type", contentType);
-                }
                 if (extraHeaders != null) {
                     for (Map.Entry<String, String> e
                             : extraHeaders.entrySet()) {
-                        conn.setRequestProperty(e.getKey(), e.getValue());
+                        builder.header(e.getKey(), e.getValue());
                     }
                 }
-                conn.setFixedLengthStreamingMode(currentBody.length);
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(currentBody);
-                }
+                builder.post(RequestBody.create(currentBody,
+                        contentType == null || contentType.isEmpty()
+                                ? null : MediaType.parse(contentType)));
             }
-            int status = conn.getResponseCode();
-            storeCookies(conn);
+            Call call = client.newCall(builder.build());
+            if (listener != null) listener.onCall(call);
+            okhttp3.Response response = call.execute();
+            storeCookies(response);
+            int status = response.code();
             if (log != null) {
-                log.add("Unduhan POST hop " + (hop + 1) + ": HTTP "
-                        + status + " dari " + redact(current));
+                log.add(logPrefix + (hop + 1) + ": HTTP " + status
+                        + " dari " + redact(current));
             }
-            if (status == 301 || status == 302 || status == 303
-                    || status == 307 || status == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
+            if (HttpHeaders.isRedirect(status)) {
+                String location = response.header("Location");
+                response.close();
                 if (location == null || location.isEmpty()) {
                     throw new IOException(
                             "Redirect tanpa Location (HTTP " + status + ")");
                 }
                 current = new URL(new URL(current), location).toString();
-                if (status != 307 && status != 308) currentBody = null;
+                if (!HttpHeaders.redirectKeepsPost(status)) {
+                    currentBody = null;
+                }
                 continue;
             }
             if (status < 200 || status >= 300) {
-                String text = readText(conn, status);
-                conn.disconnect();
+                String text = "";
+                if (body != null) {
+                    try {
+                        text = readText(response);
+                    } catch (Exception ignored) {
+                    }
+                }
+                response.close();
                 throw new IOException("HTTP " + status
                         + " saat mengunduh file"
                         + (text.isEmpty() ? "" : ": "
-                                + text.replaceAll("https?://\\S+", "<url>")
-                                        .substring(0, Math.min(160,
-                                                text.length()))));
+                                + HttpHeaders.errorSnippet(text)));
             }
-            return conn;
+            return new Stream(call, response);
         }
         throw new IOException("Terlalu banyak redirect");
     }
@@ -578,124 +636,69 @@ public final class Http {
                                     long maxBytes,
                                     boolean requireImage)
             throws IOException {
-        HttpURLConnection conn = openStream(url, referer);
-        try {
-            int status = conn.getResponseCode();
-            String type = conn.getContentType();
-            long length = conn.getContentLengthLong();
+        try (Stream stream = openStream(url, referer)) {
+            int status = stream.status;
+            String type = stream.contentType;
+            long length = stream.contentLength;
             String typeLower = type == null ? ""
                     : type.toLowerCase(java.util.Locale.US);
             if (requireImage && !typeLower.startsWith("image/")) {
                 throw new IOException("HTTP " + status + ", tipe "
-                        + (type == null ? "(kosong)" : type)
+                        + (type == null || type.isEmpty()
+                                ? "(kosong)" : type)
                         + ", bukan gambar, body tidak dibaca");
             }
             if (length > maxBytes) {
                 throw new IOException("HTTP " + status + ", tipe "
-                        + (type == null ? "(kosong)" : type)
+                        + (type == null || type.isEmpty()
+                                ? "(kosong)" : type)
                         + ", ukuran " + length + " byte melebihi "
                         + "batas " + maxBytes + ", body tidak dibaca");
             }
-            try (InputStream in = wrap(conn)) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    out.write(buffer, 0, read);
-                    if (out.size() > maxBytes) {
-                        throw new IOException("Respons melebihi batas "
-                                + maxBytes + " byte");
-                    }
-                }
-                return new BytesResult(out.toByteArray(), status, type);
-            }
-        } finally {
-            conn.disconnect();
-        }
-    }
-
-    private HttpURLConnection open(String url, String userAgent, String referer,
-                                   boolean page) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(40000);
-        conn.setRequestProperty("User-Agent", userAgent);
-        conn.setRequestProperty("Accept-Language", "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7");
-        conn.setRequestProperty("Accept-Encoding", "gzip");
-        boolean mobile = UA_MOBILE.equals(userAgent);
-        conn.setRequestProperty("Sec-CH-UA",
-                "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", "
-                        + "\"Not_A Brand\";v=\"24\"");
-        conn.setRequestProperty("Sec-CH-UA-Mobile", mobile ? "?1" : "?0");
-        conn.setRequestProperty("Sec-CH-UA-Platform",
-                mobile ? "\"Android\"" : "\"Windows\"");
-        if (page) {
-            // Header navigasi browser sungguhan. TikTok di sebagian HP
-            // memberi halaman challenge kecil (sekitar 1,4 KB) ke request
-            // berheader minim; header lengkap membuat request halaman
-            // terlihat seperti Chrome membuka link-nya langsung.
-            conn.setRequestProperty("Accept",
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,"
-                            + "image/avif,image/webp,image/apng,*/*;q=0.8");
-            conn.setRequestProperty("Upgrade-Insecure-Requests", "1");
-            conn.setRequestProperty("Sec-Fetch-Dest", "document");
-            conn.setRequestProperty("Sec-Fetch-Mode", "navigate");
-            conn.setRequestProperty("Sec-Fetch-Site", fetchSite(url, referer));
-            conn.setRequestProperty("Sec-Fetch-User", "?1");
-        } else {
-            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
-            conn.setRequestProperty("Sec-Fetch-Dest", "empty");
-            conn.setRequestProperty("Sec-Fetch-Mode", "cors");
-            conn.setRequestProperty("Sec-Fetch-Site", fetchSite(url, referer));
-        }
-        if (referer != null && !referer.isEmpty()) {
-            conn.setRequestProperty("Referer", referer);
-        }
-        if (!cookies.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            for (Map.Entry<String, String> e : cookies.entrySet()) {
-                if (sb.length() > 0) sb.append("; ");
-                sb.append(e.getKey()).append('=').append(e.getValue());
-            }
-            conn.setRequestProperty("Cookie", sb.toString());
-        }
-        return conn;
-    }
-
-    /** Nilai Sec-Fetch-Site: none (tanpa referer), same-origin, cross-site. */
-    private static String fetchSite(String url, String referer) {
-        if (referer == null || referer.isEmpty()) return "none";
-        try {
-            String host = new URL(url).getHost();
-            String refHost = new URL(referer).getHost();
-            return host.equalsIgnoreCase(refHost) ? "same-origin" : "cross-site";
-        } catch (Exception e) {
-            return "cross-site";
-        }
-    }
-
-    private void storeCookies(HttpURLConnection conn) {
-        try {
-            Map<String, List<String>> headers = conn.getHeaderFields();
-            for (Map.Entry<String, List<String>> e : headers.entrySet()) {
-                if (e.getKey() == null || !"Set-Cookie".equalsIgnoreCase(e.getKey())) continue;
-                for (String header : e.getValue()) {
-                    String pair = header.split(";", 2)[0];
-                    int eq = pair.indexOf('=');
-                    if (eq > 0) {
-                        cookies.put(pair.substring(0, eq).trim(),
-                                pair.substring(eq + 1).trim());
-                    }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = stream.input.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                if (out.size() > maxBytes) {
+                    throw new IOException("Respons melebihi batas "
+                            + maxBytes + " byte");
                 }
             }
-        } catch (Exception ignored) {
+            return new BytesResult(out.toByteArray(), status, type);
         }
     }
 
-    private String readText(HttpURLConnection conn, int status) throws IOException {
-        InputStream raw = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (raw == null) return "";
-        try (InputStream in = wrapStream(conn, raw)) {
+    private static void applyHeaders(Request.Builder builder,
+                                     Map<String, String> headers) {
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            builder.header(e.getKey(), e.getValue());
+        }
+    }
+
+    private void storeCookies(okhttp3.Response response) {
+        for (String header : response.headers("Set-Cookie")) {
+            HttpHeaders.storeSetCookie(cookies, header);
+        }
+    }
+
+    private static Map<String, String> responseHeaders(
+            okhttp3.Response response) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (String name : response.headers().names()) {
+            String value = response.header(name);
+            if (value != null) {
+                headers.put(name.toLowerCase(java.util.Locale.US), value);
+            }
+        }
+        return headers;
+    }
+
+    private static String readText(okhttp3.Response response)
+            throws IOException {
+        ResponseBody body = response.body();
+        if (body == null) return "";
+        try (InputStream in = wrapGzip(response, body.byteStream())) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[64 * 1024];
             int read;
@@ -707,14 +710,13 @@ public final class Http {
         }
     }
 
-    public static InputStream wrap(HttpURLConnection conn) throws IOException {
-        return wrapStream(conn, conn.getInputStream());
-    }
-
-    private static InputStream wrapStream(HttpURLConnection conn, InputStream raw)
+    private static InputStream wrapGzip(okhttp3.Response response,
+                                        InputStream raw)
             throws IOException {
-        String encoding = conn.getContentEncoding();
-        if (encoding != null && encoding.toLowerCase().contains("gzip")) {
+        String encoding = response.header("Content-Encoding");
+        if (encoding != null
+                && encoding.toLowerCase(java.util.Locale.US)
+                        .contains("gzip")) {
             return new GZIPInputStream(raw);
         }
         return raw;

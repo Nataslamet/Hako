@@ -192,6 +192,25 @@ public final class PreviewStateTest {
         expect(360, PreviewState.heightFor(0, 720, 1280, 200, 520),
                 "lebar nol pakai bawaan");
 
+        // Layar penuh: muat tanpa melar, sisa ruang hitam.
+        // Video 9:16 di layar portrait 1080x2400: lebar penuh,
+        // tinggi 1920 (tidak ditarik ke 2400).
+        int[] fit = PreviewState.fitWithin(1080, 2400, 720, 1280);
+        expect(1080, fit[0], "fit 9:16 lebar");
+        expect(1920, fit[1], "fit 9:16 tinggi tidak melar");
+        // Video 16:9 di layar landscape 2400x1080: tinggi penuh.
+        fit = PreviewState.fitWithin(2400, 1080, 1280, 720);
+        expect(1920, fit[0], "fit 16:9 lebar tidak melar");
+        expect(1080, fit[1], "fit 16:9 tinggi");
+        // Video 16:9 di layar portrait: lebar penuh, tinggi 608.
+        fit = PreviewState.fitWithin(1080, 2400, 1280, 720);
+        expect(1080, fit[0], "fit 16:9 portrait lebar");
+        expect(608, fit[1], "fit 16:9 portrait tinggi");
+        // Dimensi video tidak diketahui: ukuran wadah.
+        fit = PreviewState.fitWithin(1080, 2400, 0, 0);
+        expect(1080, fit[0], "fit tak diketahui lebar");
+        expect(2400, fit[1], "fit tak diketahui tinggi");
+
         System.out.println("PreviewStateTest " + checks + "/"
                 + checks + " PASS");
     }

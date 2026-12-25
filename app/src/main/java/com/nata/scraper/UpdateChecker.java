@@ -10,9 +10,11 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
-import java.net.URL;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -25,7 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 40 dtk read per hop (bisa 9 hop), lalu cadangan redirect
  * 15+15 dtk, jadi di jaringan lambat hasilnya bisa semenit lebih
  * dan toast-nya keburu hilang tanpa kabar. Sekarang UpdateChecker
- * punya koneksi sendiri yang pendek: API maks ~7 dtk, cadangan
+ * memakai OkHttp bersama dengan timeout pendek: API maks ~7 dtk, cadangan
  * redirect maks ~7 dtk, total dibatasi deadline 15 dtk, dan
  * callback SELALU dipanggil tepat sekali dengan hasil akhir
  * (terbaru / ada versi baru / gagal + sebab singkat).
@@ -150,23 +152,36 @@ public final class UpdateChecker {
         return (int) Math.min(capMs, Math.max(1000, left));
     }
 
+    /** Client OkHttp bersama dengan timeout pendek + deadline. */
+    private static OkHttpClient client(long deadline,
+                                       boolean followRedirects) {
+        return Http.sharedClient().newBuilder()
+                .connectTimeout(budget(deadline, CONNECT_TIMEOUT_MS),
+                        TimeUnit.MILLISECONDS)
+                .readTimeout(budget(deadline, READ_TIMEOUT_MS),
+                        TimeUnit.MILLISECONDS)
+                .followRedirects(followRedirects)
+                .followSslRedirects(followRedirects)
+                .build();
+    }
+
     /** @return {versi, url APK} dari API GitHub. */
     private static String[] latestFromApi(long deadline) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(API_URL).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(budget(deadline, CONNECT_TIMEOUT_MS));
-        conn.setReadTimeout(budget(deadline, READ_TIMEOUT_MS));
-        conn.setRequestProperty("User-Agent", "Hako-Android");
-        conn.setRequestProperty("Accept", "application/vnd.github+json");
-        conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-        try {
-            int status = conn.getResponseCode();
+        Request request = new Request.Builder()
+                .url(API_URL)
+                .header("User-Agent", "Hako-Android")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .build();
+        try (okhttp3.Response conn =
+                     client(deadline, true).newCall(request).execute()) {
+            int status = conn.code();
             if (status < 200 || status >= 300) {
                 throw new IllegalStateException("API GitHub HTTP " + status
                         + (status == 403 ? ", kena batas rate limit" : ""));
             }
-            String body = readBounded(conn.getInputStream());
+            String body = readBounded(conn.body() == null ? null
+                    : conn.body().byteStream());
             JSONObject json = new JSONObject(body);
             String latest = stripV(json.optString("tag_name"));
             String downloadUrl = "";
@@ -187,22 +202,19 @@ public final class UpdateChecker {
                 downloadUrl = apkUrl(latest);
             }
             return new String[]{latest, downloadUrl};
-        } finally {
-            conn.disconnect();
         }
     }
 
     private static String latestTagFromRedirect(long deadline)
             throws Exception {
-        HttpURLConnection conn = (HttpURLConnection)
-                new URL(LATEST_URL).openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(budget(deadline, CONNECT_TIMEOUT_MS));
-        conn.setReadTimeout(budget(deadline, READ_TIMEOUT_MS));
-        conn.setRequestProperty("User-Agent", "Hako-Android");
-        try {
-            int status = conn.getResponseCode();
-            String location = conn.getHeaderField("Location");
+        Request request = new Request.Builder()
+                .url(LATEST_URL)
+                .header("User-Agent", "Hako-Android")
+                .build();
+        try (okhttp3.Response conn =
+                     client(deadline, false).newCall(request).execute()) {
+            int status = conn.code();
+            String location = conn.header("Location");
             if (location == null || location.isEmpty()) {
                 throw new IllegalStateException(
                         "redirect GitHub HTTP " + status + " tanpa tujuan");
@@ -213,8 +225,6 @@ public final class UpdateChecker {
                         "redirect GitHub tidak menunjuk tag rilis");
             }
             return stripV(location.substring(marker + 5).trim());
-        } finally {
-            conn.disconnect();
         }
     }
 
